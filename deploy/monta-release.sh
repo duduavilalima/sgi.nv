@@ -7,7 +7,7 @@
 #   SERVER_URL=http://10.0.2.10:8080 CAS_EXTERNAL_URL=http://10.8.0.1:8090 \
 #     CAS_INTERNAL_URL=http://10.0.1.10:8090 \
 #     mvn -B clean package -DskipTests -Pcompile.web,build.docker,build.unified
-# O WAR vem de build/target/ (build.docker); o jar, de servers/jobs-service/target/ (ver abaixo).
+# O WAR e o jar vêm de build/target/ (build.docker).
 set -euo pipefail
 
 [ $# -eq 1 ] || { echo "uso: $0 <diretório de saída>" >&2; exit 64; }
@@ -19,10 +19,8 @@ shopt -s nullglob
 wars=("$RAIZ"/build/target/frontend-*.war)
 [ ${#wars[@]} -eq 1 ] || { echo "erro: esperado um build/target/frontend-*.war, achados ${#wars[@]} (gere os artefatos antes)" >&2; exit 1; }
 WAR=${wars[0]}
-# O jar vem do módulo, não de build/target: o build.docker copia o jar antes do repackage do Spring
-# Boot (as duas execuções estão na fase package), e o de build/target fica sem as dependências.
-JAR=$RAIZ/servers/jobs-service/target/jobs-service.jar
-[ -f "$JAR" ] || { echo "erro: falta servers/jobs-service/target/jobs-service.jar (gere os artefatos antes)" >&2; exit 1; }
+JAR=$RAIZ/build/target/jobs-service.jar
+[ -f "$JAR" ] || { echo "erro: falta build/target/jobs-service.jar (gere os artefatos antes)" >&2; exit 1; }
 
 conteudo() { unzip -l "$1" | awk '{print $4}'; }
 # Sem o build.unified o frontend não sobe e não traz o rest (T-005): recusa o WAR sem os Resources.

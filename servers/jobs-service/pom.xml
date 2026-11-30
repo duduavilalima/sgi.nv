@@ -47,6 +47,28 @@
 			</resource>
 		</resources>
 		<plugins>
+			<!-- O spring-boot-maven-plugin vem antes do maven-resources-plugin de propósito: as
+			     metas de uma mesma fase rodam na ordem dos plugins, e assim o repackage roda antes
+			     da cópia copy-resource-one do perfil build.docker (pom raiz) na fase package. Com a
+			     ordem inversa, o build/target/jobs-service.jar saía sem BOOT-INF/lib. -->
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+				<configuration>
+					<mainClass>${fasolti.jobs.mainClass}</mainClass>
+					<layout>ZIP</layout>
+					<excludeDevtools>true</excludeDevtools>
+				</configuration>
+				<executions>
+					<execution>
+						<id>jobs-service-repackage</id>
+						<goals>
+							<goal>repackage</goal>
+						</goals>
+						<phase>package</phase>
+					</execution>
+				</executions>
+			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-resources-plugin</artifactId>
@@ -66,24 +88,6 @@
 								</resource>
 							</resources>
 						</configuration>
-					</execution>
-				</executions>
-			</plugin>
-			<plugin>
-				<groupId>org.springframework.boot</groupId>
-				<artifactId>spring-boot-maven-plugin</artifactId>
-				<configuration>
-					<mainClass>${fasolti.jobs.mainClass}</mainClass>
-					<layout>ZIP</layout>
-					<excludeDevtools>true</excludeDevtools>
-				</configuration>
-				<executions>
-					<execution>
-						<id>jobs-service-repackage</id>
-						<goals>
-							<goal>repackage</goal>
-						</goals>
-						<phase>package</phase>
 					</execution>
 				</executions>
 			</plugin>
