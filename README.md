@@ -58,7 +58,7 @@ deploy/monta-release.sh /tmp/sgi-nv-<versão>   # recusa WAR sem o rest e jar se
 deploy/testa-compose.sh                        # teste local com postgres:17 descartável, sem AWS
 ```
 
-O `build.docker` copia para `build/target/` o `jobs-service.jar` de antes do `repackage` do Spring Boot, sem as dependências. Por isso, o `monta-release.sh` pega o jar em `servers/jobs-service/target/`. A correção do build está como pendência na T-035, em `docs/TASKS_DEPLOY_ONLINE.md` no repositório `sgi`.
+O `build.docker` copia o WAR e o `jobs-service.jar` para `build/target/`, e o `monta-release.sh` pega os dois de lá. No `servers/jobs-service/pom.xml`, o `spring-boot-maven-plugin` vem antes do `maven-resources-plugin` de propósito: assim o `repackage` roda antes da cópia, e o jar copiado leva as dependências (`BOOT-INF/lib`). Se a ordem for invertida, o `monta-release.sh` recusa o jar.
 
 # Servidor de JOBs
 
