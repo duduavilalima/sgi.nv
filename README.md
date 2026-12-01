@@ -60,6 +60,19 @@ deploy/testa-compose.sh                        # teste local com postgres:17 des
 
 O `build.docker` copia o WAR e o `jobs-service.jar` para `build/target/`, e o `monta-release.sh` pega os dois de lá. No `servers/jobs-service/pom.xml`, o `spring-boot-maven-plugin` vem antes do `maven-resources-plugin` de propósito: assim o `repackage` roda antes da cópia, e o jar copiado leva as dependências (`BOOT-INF/lib`). Se a ordem for invertida, o `monta-release.sh` recusa o jar.
 
+## Pipeline (`.github/workflows/`, T-035)
+
+- **`deploy.yml`:** roda build e testes em todo PR, em push na `main` e em push de tag `v*`. O deploy na AWS só roda em push de tag `v*` num commit da `main`. Ele publica a release em `/opt/sgi-nv/releases/<sha curto>/` pelo túnel e guarda as 3 últimas.
+- **`rollback.yml`:** é manual. Aponta o `current` para uma das releases guardadas.
+
+Os scripts ficam em `deploy/scripts/`, e os testes deles em `deploy/scripts/tests/`. Esses testes rodam sem AWS e sem Docker:
+
+```bash
+for t in deploy/scripts/tests/*.sh; do "$t" || break; done
+```
+
+Secrets, Variables, publicação por tag e reversão estão no runbook do repositório `sgi` (`docs/RUNBOOK_DEPLOY_ONLINE.md`, seções "Deploy da SGI.nv pelo pipeline" e "Reversão da SGI.nv").
+
 # Servidor de JOBs
 
 Os jobs rodam no `jobs-service` (Spring Boot, `JobScheduler`). Não há mais RabbitMQ nem fila de e-mail.
