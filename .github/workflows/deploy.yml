@@ -1,0 +1,180 @@
+# Pipeline da SGI.nv (Spec §6, T-035). Mesmo gatilho do sgi (T-033):
+# - build: build e testes em todo pull_request, em push na main e em push de tag v*.
+# - deploy: só em push de tag v* que aponte para um commit da main, e só depois do build verde
+#   (teste quebrado não publica). Um merge na main só roda build e testes.
+#   Liga db → sgi → sgi-nv, sobe o túnel do peer runner, publica em /opt/sgi-nv/releases/<sha>/
+#   pela sgi-nv, espera o /sgi/nv/index.html responder 200 e derruba o túnel. Não desliga o
+#   ambiente (o workflow "Desligar ambiente" do sgi faz isso).
+#
+# Secrets: WG_RUNNER_CONF (.conf do peer runner-sgi) e SSH_DEPLOY_KEY (privada sgi-deploy), os
+# mesmos do repositório sgi.
+# Variables: AWS_ROLE_ARN (papel da T-013), SERVER_URL, CAS_EXTERNAL_URL, CAS_INTERNAL_URL e
+# AMBIENTE (opcionais). Detalhes no runbook do sgi, seção "Deploy da SGI.nv pelo pipeline".
+name: SGI.nv
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sgi-nv-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build e testes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Endereços gravados no WAR pelo perfil build.docker (S2, T-024). Vêm das Variables do
+      # repositório; os padrões são os do ambiente da fase 1.
+      SERVER_URL: ${{ vars.SERVER_URL || 'http://10.0.2.10:8080' }}
+      CAS_EXTERNAL_URL: ${{ vars.CAS_EXTERNAL_URL || 'http://10.8.0.1:8090' }}
+      CAS_INTERNAL_URL: ${{ vars.CAS_INTERNAL_URL || 'http://10.0.1.10:8090' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # JDK 17 (S4, T-005): gera o bytecode 1.8 do pom.xml.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache do ~/.m2
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-${{ runner.os }}-
+
+      # O compile.web baixa o Node e o Yarn (frontend-maven-plugin) e roda o yarn e o gulp.
+      - name: Cache do Node e dos node_modules do frontend
+        uses: actions/cache@v4
+        with:
+          path: |
+            servers/frontend/node-bin
+            servers/frontend/src/main/webapp/source/node_modules
+          key: node-${{ runner.os }}-${{ hashFiles('servers/frontend/pom.xml', 'servers/frontend/src/main/webapp/source/yarn.lock') }}
+          restore-keys: node-${{ runner.os }}-
+
+      # Comando do S3 (T-007): o build do deploy (S4) com os testes ligados, sem os perfis
+      # test.unit e test.integration. O -Dtest.suites faz qualquer *Test* rodar, não só a
+      # JunitTestSuite. Enquanto não houver testes, o surefire diz "No tests to run.".
+      # O compilador 3.13.0 com release 8 recusa API posterior ao Java 8, o runtime é o 11 (S4).
+      - name: Build e testes (compile.web, build.docker, build.unified)
+        run: |
+          echo "SERVER_URL=$SERVER_URL CAS_EXTERNAL_URL=$CAS_EXTERNAL_URL CAS_INTERNAL_URL=$CAS_INTERNAL_URL"
+          mvn -B clean package -Pcompile.web,build.docker,build.unified \
+            -DskipTests=false -Dmaven.test.skip=false "-Dtest.suites=**/*Test*.java" \
+            -Dmaven-compiler-plugin.version=3.13.0 -Dmaven.compiler.release=8
+
+      # Também em PR: o monta-release.sh recusa o WAR sem o rest e o jar sem as dependências.
+      - name: Monta a release
+        run: deploy/monta-release.sh release
+
+      # A release inteira (compose, Dockerfiles, WAR e jar), para o deploy não montar de novo.
+      - name: Publica a release como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgi-nv-release-${{ github.sha }}
+          path: release/
+          include-hidden-files: true   # o .env.example
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy na AWS
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      id-token: write   # OIDC para o papel da T-013
+      contents: read
+    # Um peer runner tem um endpoint só (S10). O grupo vale só neste repositório: não rode este
+    # deploy junto com um deploy, uma reversão ou um "Desligar ambiente" do sgi.
+    concurrency:
+      group: deploy-ambiente
+      cancel-in-progress: false
+    env:
+      AWS_REGION: us-east-1
+      AMBIENTE: ${{ vars.AMBIENTE || 'us-east-1' }}
+      SSH_CHAVE: ${{ github.workspace }}/../sgi-deploy
+      SSH_HOSTS: ${{ github.workspace }}/../known_hosts
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # histórico da main, para a conferência abaixo
+
+      # Antes de ligar qualquer coisa: só publica o que já passou por PR e entrou na main.
+      - name: Confere que a tag ${{ github.ref_name }} aponta para um commit da main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::a tag $GITHUB_REF_NAME ($(git rev-parse --short=7 HEAD)) não aponta para um commit da main"
+            exit 1
+          }
+          echo "tag $GITHUB_REF_NAME -> $(git rev-parse HEAD)"
+
+      - name: Baixa a release do build
+        uses: actions/download-artifact@v4
+        with:
+          name: sgi-nv-release-${{ github.sha }}
+          path: release
+
+      - name: Instala wireguard-tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+
+      - name: Assume o papel da T-013 por OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: deploy-sgi-nv-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # A SGI.nv precisa da db e do CAS do SGI para subir (espera.sh, T-024).
+      - name: Liga as instâncias (db → sgi → sgi-nv)
+        run: deploy/scripts/liga-instancias.sh db sgi sgi-nv
+
+      - name: Sobe o túnel (peer runner, 10.8.0.200)
+        env:
+          WG_RUNNER_CONF: ${{ secrets.WG_RUNNER_CONF }}
+        run: deploy/scripts/tunel.sh sobe
+
+      - name: Chave SSH do deploy e chave de host da sgi-nv
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+        run: deploy/scripts/prepara-ssh.sh
+
+      - name: Publica na sgi-nv (/opt/sgi-nv/releases/<sha>)
+        # A versão é o SHA curto do commit (a reversão valida esse formato), não a tag.
+        run: deploy/scripts/publica-sgi-nv.sh release "$(git rev-parse HEAD | cut -c1-7)"
+
+      # A raiz /sgi/nv/ responde 404 (sem página inicial): a entrada é o index.html. Com o
+      # ambiente recém-ligado, o frontend ainda espera o CAS do SGI abrir os WARs (~3,5 min).
+      - name: Espera o /sgi/nv/index.html responder 200 pelo túnel
+        run: deploy/scripts/espera-http.sh http://10.0.2.10:8080/sgi/nv/index.html 900
+
+      - name: Confere o redirecionamento para o CAS do SGI
+        run: |
+          destino=$(curl -sI -m 15 http://10.0.2.10:8080/sgi/nv/app/main.html | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+          echo "app/main.html -> ${destino:-sem Location}"
+          [[ $destino == */sgi/security/login\?service=* ]] || { echo "::error::app/main.html não manda para o login do CAS"; exit 1; }
+
+      - name: Releases guardadas na sgi-nv
+        run: |
+          # shellcheck disable=SC2086
+          ssh $SSH_OPCOES ubuntu@10.0.2.10 'ls -1t /opt/sgi-nv/releases; echo "current -> $(readlink /opt/sgi-nv/current)"; cd /opt/sgi-nv/current && docker compose ps'
+
+      - name: Derruba o túnel e apaga a chave
+        if: always()
+        run: |
+          rm -f "$SSH_CHAVE" "$SSH_HOSTS"
+          deploy/scripts/tunel.sh derruba
