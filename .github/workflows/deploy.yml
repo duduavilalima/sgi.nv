@@ -46,7 +46,7 @@ jobs:
           java-version: '17'
 
       - name: Cache do ~/.m2
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.m2/repository
           key: m2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
@@ -54,7 +54,7 @@ jobs:
 
       # O compile.web baixa o Node e o Yarn (frontend-maven-plugin) e roda o yarn e o gulp.
       - name: Cache do Node e dos node_modules do frontend
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             servers/frontend/node-bin
@@ -79,7 +79,7 @@ jobs:
 
       # A release inteira (compose, Dockerfiles, WAR e jar), para o deploy não montar de novo.
       - name: Publica a release como artefato
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sgi-nv-release-${{ github.sha }}
           path: release/
@@ -122,7 +122,7 @@ jobs:
           echo "tag $GITHUB_REF_NAME -> $(git rev-parse HEAD)"
 
       - name: Baixa a release do build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: sgi-nv-release-${{ github.sha }}
           path: release
@@ -133,7 +133,7 @@ jobs:
           sudo apt-get install -y -qq wireguard-tools
 
       - name: Assume o papel da T-013 por OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           role-session-name: deploy-sgi-nv-${{ github.run_id }}
