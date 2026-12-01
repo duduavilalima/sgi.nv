@@ -1,0 +1,5 @@
+# Arquivos que rodam no Linux da sgi-nv (shell, compose, Dockerfile): sempre LF, mesmo com
+# core.autocrlf=true no Windows. Em CRLF, o bash e o compose quebram.
+deploy/**   text eol=lf
+*.sh        text eol=lf
+Dockerfile  text eol=lf

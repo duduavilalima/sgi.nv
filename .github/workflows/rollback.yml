@@ -1,0 +1,93 @@
+# Reversão da SGI.nv (Spec §6 passo 7, T-035): aponta o current da sgi-nv para uma das releases
+# guardadas (as 3 últimas) e sobe os containers dela. Disparo manual, com a versão (SHA curto, o
+# nome da pasta em /opt/sgi-nv/releases) como parâmetro. Liga o ambiente se estiver desligado.
+# Uma versão que não está guardada é recusada sem mexer no current. Como a do sgi (T-032).
+#
+# Mesmos Secrets e Variables do deploy (deploy.yml): WG_RUNNER_CONF, SSH_DEPLOY_KEY,
+# AWS_ROLE_ARN e AMBIENTE (opcional). Runbook do sgi, seção "Reversão da SGI.nv".
+name: Reversão da SGI.nv
+
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versão guardada na sgi-nv (SHA curto, ex.: 7e3500d)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  reverte:
+    name: Reverte para ${{ inputs.versao }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      id-token: write   # OIDC para o papel da T-013
+      contents: read
+    # O mesmo grupo do deploy: os dois usam o peer runner e o current da sgi-nv. O grupo vale só
+    # neste repositório: não rode junto com um deploy ou uma reversão do sgi.
+    concurrency:
+      group: deploy-ambiente
+      cancel-in-progress: false
+    env:
+      AWS_REGION: us-east-1
+      AMBIENTE: ${{ vars.AMBIENTE || 'us-east-1' }}
+      SSH_CHAVE: ${{ github.workspace }}/../sgi-deploy
+      SSH_HOSTS: ${{ github.workspace }}/../known_hosts
+      # Pelo env, nunca direto no script: o texto do input não vira comando.
+      VERSAO: ${{ inputs.versao }}
+    steps:
+      - name: Confere o formato da versão
+        run: |
+          [[ $VERSAO =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::versão inválida: '$VERSAO' (SHA, 7 a 40 hexadecimais)"; exit 1; }
+
+      - uses: actions/checkout@v5
+
+      - name: Instala wireguard-tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+
+      - name: Assume o papel da T-013 por OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: rollback-sgi-nv-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Liga as instâncias se preciso (db → sgi → sgi-nv)
+        run: deploy/scripts/liga-instancias.sh db sgi sgi-nv
+
+      - name: Sobe o túnel (peer runner, 10.8.0.200)
+        env:
+          WG_RUNNER_CONF: ${{ secrets.WG_RUNNER_CONF }}
+        run: deploy/scripts/tunel.sh sobe
+
+      - name: Chave SSH do deploy e chave de host da sgi-nv
+        id: ssh
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+        run: deploy/scripts/prepara-ssh.sh
+
+      - name: Aponta o current e sobe a versão
+        run: |
+          # shellcheck disable=SC2086
+          ssh $SSH_OPCOES ubuntu@10.0.2.10 "bash -s -- $VERSAO" <deploy/scripts/reverte-release.sh
+
+      - name: Espera o /sgi/nv/index.html responder 200 pelo túnel
+        run: deploy/scripts/espera-http.sh http://10.0.2.10:8080/sgi/nv/index.html 900
+
+      # Também depois de uma falha: mostra que uma versão recusada não mexeu no current.
+      - name: Releases guardadas na sgi-nv
+        if: always() && steps.ssh.outcome == 'success'
+        run: |
+          # shellcheck disable=SC2086
+          ssh $SSH_OPCOES ubuntu@10.0.2.10 'ls -1t /opt/sgi-nv/releases; echo "current -> $(readlink /opt/sgi-nv/current)"'
+
+      - name: Derruba o túnel e apaga a chave
+        if: always()
+        run: |
+          rm -f "$SSH_CHAVE" "$SSH_HOSTS"
+          if [ -x deploy/scripts/tunel.sh ]; then deploy/scripts/tunel.sh derruba; fi
