@@ -57,6 +57,14 @@ jobs:
           role-session-name: rollback-sgi-nv-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # O grupo deploy-ambiente só vale neste repositório: a trava (T-055) espera um workflow do
+      # sgi ou o desligamento automático terminar. O prazo é o timeout-minutes do job.
+      - name: Adquire a trava do ambiente
+        id: trava
+        env:
+          TRAVA_PRAZO: 2400
+        run: deploy/scripts/trava.sh adquire
+
       - name: Liga as instâncias se preciso (db → sgi → sgi-nv)
         run: deploy/scripts/liga-instancias.sh db sgi sgi-nv
 
@@ -91,3 +99,8 @@ jobs:
         run: |
           rm -f "$SSH_CHAVE" "$SSH_HOSTS"
           if [ -x deploy/scripts/tunel.sh ]; then deploy/scripts/tunel.sh derruba; fi
+
+      # Também depois de uma falha ou de um cancelamento. Só apaga a trava se for desta execução.
+      - name: Libera a trava do ambiente
+        if: always() && steps.trava.outcome != 'skipped'
+        run: deploy/scripts/trava.sh libera
