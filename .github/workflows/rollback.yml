@@ -51,7 +51,7 @@ jobs:
           sudo apt-get install -y -qq wireguard-tools
 
       - name: Assume o papel da T-013 por OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           role-session-name: rollback-sgi-nv-${{ github.run_id }}
