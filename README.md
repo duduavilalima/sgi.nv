@@ -73,6 +73,8 @@ for t in deploy/scripts/tests/*.sh; do "$t" || break; done
 
 Secrets, Variables, publicação por tag e reversão estão no runbook do repositório `sgi` (`docs/RUNBOOK_DEPLOY_ONLINE.md`, seções "Deploy da SGI.nv pelo pipeline" e "Reversão da SGI.nv").
 
+O deploy e a reversão adquirem a trava do ambiente, compartilhada com os workflows do `sgi` e com o desligamento automático (`deploy/scripts/trava.sh`, cópia do script do `sgi`). Como ver quem está com ela e como liberar uma trava presa: seção "Trava do ambiente" do mesmo runbook.
+
 # Servidor de JOBs
 
 Os jobs rodam no `jobs-service` (Spring Boot, `JobScheduler`). Não há mais RabbitMQ nem fila de e-mail.
