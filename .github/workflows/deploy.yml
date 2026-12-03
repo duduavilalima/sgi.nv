@@ -5,6 +5,9 @@
 #   Liga db → sgi → sgi-nv, sobe o túnel do peer runner, publica em /opt/sgi-nv/releases/<sha>/
 #   pela sgi-nv, espera o /sgi/nv/index.html responder 200 e derruba o túnel. Não desliga o
 #   ambiente (o workflow "Desligar ambiente" do sgi faz isso).
+# - Sem artefato entre os jobs (T-056): o deploy monta a release do mesmo commit, sem os testes,
+#   pela action .github/actions/gera-release. Os ~185 MB por execução entravam na cota de
+#   armazenamento de artefatos da conta, compartilhada com o sgi, e só o deploy por tag os usava.
 #
 # Secrets: WG_RUNNER_CONF (.conf do peer runner-sgi) e SSH_DEPLOY_KEY (privada sgi-deploy), os
 # mesmos do repositório sgi.
@@ -25,68 +28,27 @@ concurrency:
   group: sgi-nv-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Usadas pela action gera-release nos dois jobs.
+env:
+  # Endereços gravados no WAR pelo perfil build.docker (S2, T-024). Vêm das Variables do
+  # repositório; os padrões são os do ambiente da fase 1.
+  SERVER_URL: ${{ vars.SERVER_URL || 'http://10.0.2.10:8080' }}
+  CAS_EXTERNAL_URL: ${{ vars.CAS_EXTERNAL_URL || 'http://10.8.0.1:8090' }}
+  CAS_INTERNAL_URL: ${{ vars.CAS_INTERNAL_URL || 'http://10.0.1.10:8090' }}
+
 jobs:
   build:
     name: Build e testes
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      # Endereços gravados no WAR pelo perfil build.docker (S2, T-024). Vêm das Variables do
-      # repositório; os padrões são os do ambiente da fase 1.
-      SERVER_URL: ${{ vars.SERVER_URL || 'http://10.0.2.10:8080' }}
-      CAS_EXTERNAL_URL: ${{ vars.CAS_EXTERNAL_URL || 'http://10.8.0.1:8090' }}
-      CAS_INTERNAL_URL: ${{ vars.CAS_INTERNAL_URL || 'http://10.0.1.10:8090' }}
     steps:
       - uses: actions/checkout@v5
 
-      # JDK 17 (S4, T-005): gera o bytecode 1.8 do pom.xml.
-      - uses: actions/setup-java@v5
+      # Também em PR: monta a release para conferir o WAR e o jar; nada é publicado.
+      - name: Build, testes e release (compile.web, build.docker, build.unified)
+        uses: ./.github/actions/gera-release
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Cache do ~/.m2
-        uses: actions/cache@v6
-        with:
-          path: ~/.m2/repository
-          key: m2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
-          restore-keys: m2-${{ runner.os }}-
-
-      # O compile.web baixa o Node e o Yarn (frontend-maven-plugin) e roda o yarn e o gulp.
-      - name: Cache do Node e dos node_modules do frontend
-        uses: actions/cache@v6
-        with:
-          path: |
-            servers/frontend/node-bin
-            servers/frontend/src/main/webapp/source/node_modules
-          key: node-${{ runner.os }}-${{ hashFiles('servers/frontend/pom.xml', 'servers/frontend/src/main/webapp/source/yarn.lock') }}
-          restore-keys: node-${{ runner.os }}-
-
-      # Comando do S3 (T-007): o build do deploy (S4) com os testes ligados, sem os perfis
-      # test.unit e test.integration. O -Dtest.suites faz qualquer *Test* rodar, não só a
-      # JunitTestSuite. Enquanto não houver testes, o surefire diz "No tests to run.".
-      # O compilador 3.13.0 com release 8 recusa API posterior ao Java 8, o runtime é o 11 (S4).
-      - name: Build e testes (compile.web, build.docker, build.unified)
-        run: |
-          echo "SERVER_URL=$SERVER_URL CAS_EXTERNAL_URL=$CAS_EXTERNAL_URL CAS_INTERNAL_URL=$CAS_INTERNAL_URL"
-          mvn -B clean package -Pcompile.web,build.docker,build.unified \
-            -DskipTests=false -Dmaven.test.skip=false "-Dtest.suites=**/*Test*.java" \
-            -Dmaven-compiler-plugin.version=3.13.0 -Dmaven.compiler.release=8
-
-      # Também em PR: o monta-release.sh recusa o WAR sem o rest e o jar sem as dependências.
-      - name: Monta a release
-        run: deploy/monta-release.sh release
-
-      # A release inteira (compose, Dockerfiles, WAR e jar), para o deploy não montar de novo.
-      - name: Publica a release como artefato
-        uses: actions/upload-artifact@v7
-        with:
-          name: sgi-nv-release-${{ github.sha }}
-          path: release/
-          include-hidden-files: true   # o .env.example
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
+          testes: 'true'
 
   deploy:
     name: Deploy na AWS
@@ -121,11 +83,12 @@ jobs:
           }
           echo "tag $GITHUB_REF_NAME -> $(git rev-parse HEAD)"
 
-      - name: Baixa a release do build
-        uses: actions/download-artifact@v8
+      # Antes de ligar o ambiente: uma falha aqui não deixa instância ligada à toa. Os testes já
+      # passaram no job build, no mesmo commit.
+      - name: Gera a release (sem os testes)
+        uses: ./.github/actions/gera-release
         with:
-          name: sgi-nv-release-${{ github.sha }}
-          path: release
+          testes: 'false'
 
       - name: Instala wireguard-tools
         run: |
