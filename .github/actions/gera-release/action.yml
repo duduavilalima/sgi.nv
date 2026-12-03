@@ -1,0 +1,61 @@
+# Gera o WAR e o jar da SGI.nv e monta a release em release/ (T-035; T-056 tirou o artefato
+# entre os jobs). Usada pelo job de build, com os testes, e pelo de deploy, sem eles: o deploy
+# monta a release do mesmo commit em vez de baixar um artefato, que estourava a cota de
+# armazenamento da conta (compartilhada com o sgi).
+# Exige o checkout antes e, no ambiente do job, SERVER_URL, CAS_EXTERNAL_URL e CAS_INTERNAL_URL.
+name: Gera a release da SGI.nv
+description: JDK 17, caches do ~/.m2 e do Node, Maven com compile.web, build.docker e build.unified, monta-release.sh.
+
+inputs:
+  testes:
+    description: "'true' liga os testes (comando do S3); 'false' usa o padrão do pom.xml, que os pula."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # JDK 17 (S4, T-005): gera o bytecode 1.8 do pom.xml.
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '17'
+
+    - name: Cache do ~/.m2
+      uses: actions/cache@v6
+      with:
+        path: ~/.m2/repository
+        key: m2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+        restore-keys: m2-${{ runner.os }}-
+
+    # O compile.web baixa o Node e o Yarn (frontend-maven-plugin) e roda o yarn e o gulp.
+    - name: Cache do Node e dos node_modules do frontend
+      uses: actions/cache@v6
+      with:
+        path: |
+          servers/frontend/node-bin
+          servers/frontend/src/main/webapp/source/node_modules
+        key: node-${{ runner.os }}-${{ hashFiles('servers/frontend/pom.xml', 'servers/frontend/src/main/webapp/source/yarn.lock') }}
+        restore-keys: node-${{ runner.os }}-
+
+    # Comando do S3 (T-007): o build do deploy (S4). Com os testes, sem os perfis test.unit e
+    # test.integration: o -Dtest.suites faz qualquer *Test* rodar, não só a JunitTestSuite.
+    # Enquanto não houver testes, o surefire diz "No tests to run.".
+    # O compilador 3.13.0 com release 8 recusa API posterior ao Java 8, o runtime é o 11 (S4).
+    - name: Build (compile.web, build.docker, build.unified)
+      shell: bash
+      env:
+        TESTES: ${{ inputs.testes }}
+      run: |
+        case "$TESTES" in
+          true) COM_TESTES=(-DskipTests=false -Dmaven.test.skip=false "-Dtest.suites=**/*Test*.java") ;;
+          false) COM_TESTES=() ;;
+          *) echo "::error::testes deve ser 'true' ou 'false', veio '$TESTES'"; exit 1 ;;
+        esac
+        echo "SERVER_URL=$SERVER_URL CAS_EXTERNAL_URL=$CAS_EXTERNAL_URL CAS_INTERNAL_URL=$CAS_INTERNAL_URL testes=$TESTES"
+        mvn -B clean package -Pcompile.web,build.docker,build.unified "${COM_TESTES[@]}" \
+          -Dmaven-compiler-plugin.version=3.13.0 -Dmaven.compiler.release=8
+
+    # O monta-release.sh recusa o WAR sem o rest e o jar sem as dependências.
+    - name: Monta a release
+      shell: bash
+      run: deploy/monta-release.sh release
