@@ -28,6 +28,11 @@ if ! conteudo "$WAR" | grep -E 'sgi/resources/.*Resource\.class' >/dev/null; the
   echo "erro: $(basename "$WAR") sem o rest embutido (gere com -Pbuild.docker,build.unified)" >&2
   exit 1
 fi
+# O runtime é o JRE 11, sem JAXB: sem a implementação no WAR, a consulta de CPF/CNPJ responde 500 (T-053).
+if ! conteudo "$WAR" | grep -E '^WEB-INF/lib/jaxb-runtime-[^/]*\.jar$' >/dev/null; then
+  echo "erro: $(basename "$WAR") sem WEB-INF/lib/jaxb-runtime-*.jar (implementação do JAXB, T-053)" >&2
+  exit 1
+fi
 # Sem o repackage, o jar não tem as dependências e não roda com java -jar.
 if ! conteudo "$JAR" | grep -E '^BOOT-INF/lib/' >/dev/null; then
   echo "erro: $(basename "$JAR") sem BOOT-INF/lib (não passou pelo repackage do Spring Boot)" >&2
