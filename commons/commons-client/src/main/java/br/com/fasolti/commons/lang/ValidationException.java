@@ -36,13 +36,27 @@ public class ValidationException extends ServiceException {
 		return errorInfoList;
 	}
 
+	/**
+	 * O texto de cada erro, um por linha: os parâmetros, que no SGI trazem a mensagem para o usuário
+	 * (ex. {@code new ValidationException("ValidationException", "CPF já cadastrado.")}), ou o código,
+	 * se não houver parâmetros. As telas mostram e comparam este texto (T-053).
+	 */
 	@Override
 	public String getMessage() {
 		StringBuilder b = new StringBuilder();
 
-		// TODO Buscar e montar as mensagens na lingua default
 		for (ServiceErrorInfo errorInfo : errorInfoList) {
-			b.append(errorInfo.getCode()).append("\\n");
+			if (b.length() > 0) {
+				b.append('\n');
+			}
+			List<Object> params = errorInfo.getParams();
+			if (params == null || params.isEmpty()) {
+				b.append(errorInfo.getCode());
+			} else {
+				for (int i = 0; i < params.size(); i++) {
+					b.append(i == 0 ? "" : " ").append(params.get(i));
+				}
+			}
 		}
 
 		return b.toString();
